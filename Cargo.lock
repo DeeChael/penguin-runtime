@@ -490,7 +490,7 @@ dependencies = [
 
 [[package]]
 name = "penguin-runtime"
-version = "2.0.0"
+version = "2.0.1"
 dependencies = [
  "async-trait",
  "libloading",
