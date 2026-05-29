@@ -474,9 +474,9 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "penguin-downloader"
-version = "4.0.0"
+version = "4.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8085d58300007ff0b08f4e9e171e7182e34a3c0c593df240ce73940f834c2fbc"
+checksum = "ad34c2011893c87045f60ad8fc855f95f0d891925591e101371b6247e9aafe68"
 dependencies = [
  "async-trait",
  "futures-util",
