@@ -29,6 +29,14 @@ impl LocalizationManager {
         Ok(())
     }
 
+    pub fn has_language(&self, lang: &str) -> bool {
+        self.translations.contains_key(lang)
+    }
+
+    pub fn list_languages(&self) -> Vec<String> {
+        self.translations.keys().cloned().collect()
+    }
+
     pub fn translate(&self, lang: &str, key: &str, format_args: &[&str]) -> String {
         let template = self
             .translations
