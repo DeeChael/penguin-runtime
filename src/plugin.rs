@@ -1,27 +1,117 @@
 use std::collections::HashMap;
+use std::fmt;
 use std::io::Read;
 use std::path::Path;
 
 use async_trait::async_trait;
 use libloading::{Library, Symbol};
-use serde::{Deserialize, Serialize};
+use serde::de::{self, Deserialize, Deserializer, MapAccess, Visitor};
+use serde::ser::{Serialize, Serializer};
+use serde::{Deserialize as DeriveDeserialize, Serialize as DeriveSerialize};
 
 use crate::error::RuntimeError;
 use crate::runtime::PenguinRuntimeRef;
 use crate::Result;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[allow(unexpected_cfgs)]
+fn current_platform() -> &'static str {
+    if cfg!(all(target_os = "windows", target_arch = "aarch64")) {
+        "windows_arm"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64", target_env = "ohos")) {
+        "ohos_x64"
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64", target_env = "ohos")) {
+        "ohos"
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        "linux_arm"
+    } else if cfg!(target_os = "linux") {
+        "linux"
+    } else if cfg!(all(target_os = "darwin", target_arch = "x86_64")) {
+        "macos_x64"
+    } else if cfg!(all(target_os = "darwin", target_arch = "aarch64")) {
+        "macos"
+    } else if cfg!(target_os = "ios") {
+        "ios"
+    } else if cfg!(target_os = "android") {
+        "android"
+    } else {
+        "unknown"
+    }
+}
+
+#[derive(Debug, Clone)]
+enum PluginFileMapInner {
+    Single(String),
+    Multi(HashMap<String, String>),
+}
+
+#[derive(Debug, Clone)]
+pub struct PluginFileMap {
+    inner: PluginFileMapInner,
+}
+
+impl PluginFileMap {
+    pub fn resolve(&self) -> Option<&str> {
+        match &self.inner {
+            PluginFileMapInner::Single(file) => Some(file.as_str()),
+            PluginFileMapInner::Multi(files) => files.get(current_platform()).map(|s| s.as_str()),
+        }
+    }
+}
+
+impl Serialize for PluginFileMap {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        match &self.inner {
+            PluginFileMapInner::Single(file) => serializer.serialize_str(file),
+            PluginFileMapInner::Multi(files) => files.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for PluginFileMap {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        struct PluginFileVisitor;
+
+        impl<'de> Visitor<'de> for PluginFileVisitor {
+            type Value = PluginFileMap;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a string or a map of platform to file path")
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> std::result::Result<PluginFileMap, E> {
+                Ok(PluginFileMap {
+                    inner: PluginFileMapInner::Single(v.to_string()),
+                })
+            }
+
+            fn visit_map<M: MapAccess<'de>>(self, map: M) -> std::result::Result<PluginFileMap, M::Error> {
+                let files: HashMap<String, String> =
+                    HashMap::deserialize(de::value::MapAccessDeserializer::new(map))
+                        .map_err(|e| de::Error::custom(e.to_string()))?;
+                Ok(PluginFileMap {
+                    inner: PluginFileMapInner::Multi(files),
+                })
+            }
+        }
+
+        deserializer.deserialize_any(PluginFileVisitor)
+    }
+}
+
+#[derive(Debug, Clone, DeriveSerialize, DeriveDeserialize)]
 pub struct PluginDependency {
     pub id: String,
     #[serde(rename = "version-code")]
     pub version_code: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, DeriveSerialize, DeriveDeserialize)]
 pub struct PluginManifest {
     pub id: String,
     pub name: String,
-    pub file: String,
+    pub file: PluginFileMap,
     pub description: String,
     #[serde(rename = "version-code")]
     pub version_code: i64,
@@ -96,6 +186,13 @@ impl PenguinPluginManager {
         let manifest: PluginManifest = serde_json::from_str(&manifest_str)
             .map_err(|e| RuntimeError::InvalidPluginManifest(e.to_string()))?;
 
+        let plugin_file = manifest.file.resolve().ok_or_else(|| {
+            RuntimeError::InvalidPluginManifest(format!(
+                "no matching plugin file for platform '{}'",
+                current_platform()
+            ))
+        })?;
+
         if self.loaded_plugins.contains_key(&manifest.id) {
             return Err(RuntimeError::PluginAlreadyLoaded(manifest.id));
         }
@@ -123,23 +220,23 @@ impl PenguinPluginManager {
         let plugin_file_exists = (0..archive.len()).any(|i| {
             archive
                 .by_index(i)
-                .map(|e| e.name() == manifest.file)
+                .map(|e| e.name() == plugin_file)
                 .unwrap_or(false)
         });
         if !plugin_file_exists {
             return Err(RuntimeError::InvalidPluginManifest(format!(
                 "plugin file '{}' not found in archive",
-                manifest.file
+                plugin_file
             )));
         }
 
         let temp_dir = std::env::temp_dir().join(format!("penguin_plugin_{}", manifest.id));
         std::fs::create_dir_all(&temp_dir)?;
-        let plugin_path = temp_dir.join(&manifest.file);
+        let plugin_path = temp_dir.join(plugin_file);
 
         for i in 0..archive.len() {
             let mut entry = archive.by_index(i)?;
-            if entry.name() == manifest.file {
+            if entry.name() == plugin_file {
                 let mut out = std::fs::File::create(&plugin_path)?;
                 std::io::copy(&mut entry, &mut out)?;
                 break;
